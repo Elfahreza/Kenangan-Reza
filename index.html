@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Kenangan Eja</title>
+<style>
+:root{--bg:#000;--fg:#fff;--muted:rgba(255,255,255,.75);--accent:#fe2c55;--glass:rgba(0,0,0,.45);
+box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+:root{color-scheme:dark}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0;background:var(--bg);color:var(--fg);font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;overflow:hidden}
+#feed{height:100%;overflow-y:auto;scroll-snap-type:y mandatory;scrollbar-width:none;max-width:480px;margin:0 auto}
+#feed::-webkit-scrollbar{display:none}
+.item{position:relative;height:100%;scroll-snap-align:start;scroll-snap-stop:always;background:#111}
+.item video{width:100%;height:100%;object-fit:contain;background:#000}
+.info{position:absolute;left:0;right:0;bottom:0;padding:48px 16px 20px;background:linear-gradient(transparent,rgba(0,0,0,.7));pointer-events:none}
+.info b{display:block;font-size:17px}
+.info span{font-size:14px;color:var(--muted)}
+.del{position:absolute;right:12px;bottom:20px;background:var(--glass);color:var(--fg);border:0;border-radius:20px;padding:8px 12px;font-size:13px}
+.bar{position:fixed;top:calc(env(safe-area-inset-top,0px) + 10px);left:0;right:0;display:flex;justify-content:space-between;align-items:center;padding:0 12px;z-index:5;pointer-events:none;max-width:480px;margin:0 auto}
+.bar button,.bar label{pointer-events:auto;background:var(--glass);color:var(--fg);border:0;border-radius:20px;padding:9px 14px;font-size:14px;cursor:pointer}
+.bar label{background:var(--accent);font-weight:600}
+.sheet{position:fixed;inset:0;background:rgba(0,0,0,.8);z-index:9;display:none;align-items:flex-end;justify-content:center}.sheet.on{display:flex}.card{background:#1c1c1e;width:100%;max-width:480px;max-height:85%;overflow:auto;border-radius:16px 16px 0 0;padding:16px 16px calc(env(safe-area-inset-bottom,0px) + 16px)}.row{border-bottom:1px solid #333;padding:10px 0;display:grid;gap:6px}.row small{color:var(--muted);word-break:break-all}.row input[type=text],.row input[type=date]{width:100%;padding:9px;border-radius:8px;border:1px solid #444;background:#2a2a2d;color:var(--fg);font-size:15px}.btns{display:flex;gap:8px;margin-top:12px}.btns button{flex:1;padding:12px;border:0;border-radius:10px;font-size:15px;font-weight:600;background:#333;color:var(--fg)}.btns .ok{background:var(--accent)}#msg{color:var(--muted);font-size:13px;margin-top:8px}.title{position:absolute;left:50%;transform:translateX(-50%);font-weight:700;font-size:15px;text-shadow:0 1px 4px #000}
+#empty{position:fixed;inset:0;display:none;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:24px;gap:8px}
+#empty p{color:var(--muted);margin:0;max-width:280px}
+input[type=file]{display:none}
+</style>
+</head>
+<body>
+<div class="bar">
+  <button id="mute">🔇 Suara</button>
+  <div class="title">Kenangan Eja</div>
+  <div style="display:flex;gap:6px;pointer-events:none"><button id="gear">⚙</button><button id="up" style="background:var(--accent);font-weight:600">+ Unggah</button></div>
+</div>
+<input id="file" type="file" accept="video/*" multiple>
+<div id="feed"></div>
+<div id="empty"><h2>Belum ada video 🎬</h2><p id="emptyp">Memuat…</p></div>
+
+<div class="sheet" id="set"><div class="card"><b>Pengaturan GitHub (sekali saja)</b>
+<div class="row"><small>Repo (contoh: eja/kenangan)</small><input type="text" id="repo"><small>Branch</small><input type="text" id="branch"><small>Token GitHub (izin Contents: Read &amp; write). Disimpan hanya di browser ini.</small><input type="text" id="token" autocomplete="off"></div>
+<div class="btns"><button id="setcancel">Tutup</button><button class="ok" id="setsave">Simpan</button></div></div></div>
+
+<div class="sheet" id="sheet"><div class="card"><b>Atur tanggal &amp; caption</b><div id="rows"></div><div id="msg"></div><div class="btns"><button id="cancel">Batal</button><button class="ok" id="save">Simpan</button></div></div></div>
+
+<script>
+const $=id=>document.getElementById(id);
+const feed=$('feed'),empty=$('empty'),emptyp=$('emptyp'),rows=$('rows'),msg=$('msg');
+let muted=true,pending=[],list=[];
+const LS='eja-gh';
+let cfg={repo:'',branch:'main',token:''};
+try{Object.assign(cfg,JSON.parse(localStorage.getItem(LS)||'{}'))}catch(e){}
+if(!cfg.repo&&location.hostname.endsWith('.github.io')){
+  cfg.repo=location.hostname.split('.')[0]+'/'+(location.pathname.split('/')[1]||location.hostname)}
+const hasToken=()=>!!(cfg.repo&&cfg.token);
+const MAX=70*1024*1024;
+const fmt=t=>new Date(t+'T12:00:00').toLocaleDateString('id-ID',{day:'numeric',month:'long',year:'numeric'});
+const ymd=t=>{const d=new Date(t),p=n=>String(n).padStart(2,'0');return d.getFullYear()+'-'+p(d.getMonth()+1)+'-'+p(d.getDate())};
+
+/* ---------- GitHub API ---------- */
+async function gh(path,method,body){
+  const r=await fetch('https://api.github.com/repos/'+cfg.repo+'/contents/'+path+(method==='GET'?'?ref='+cfg.branch+'&t='+Date.now():''),{
+    method,headers:{Authorization:'Bearer '+cfg.token,Accept:'application/vnd.github+json'},
+    body:body?JSON.stringify(body):undefined});
+  if(r.status===404&&method==='GET')return null;
+  if(!r.ok)throw new Error((await r.json().catch(()=>({}))).message||r.status);
+  return r.json();
+}
+const enc=s=>btoa(unescape(encodeURIComponent(s)));
+const dec=s=>decodeURIComponent(escape(atob(s.replace(/\n/g,''))));
+async function readJson(){
+  const j=await gh('videos.json','GET');
+  return j?{sha:j.sha,list:JSON.parse(dec(j.content))}:{sha:undefined,list:[]};
+}
+const writeJson=(l,sha,m)=>gh('videos.json','PUT',{message:m,branch:cfg.branch,sha,content:enc(JSON.stringify(l,null,2))});
+const b64=f=>new Promise((res,rej)=>{const r=new FileReader();r.onload=()=>res(r.result.split(',')[1]);r.onerror=()=>rej(r.error);r.readAsDataURL(f)});
+
+/* ---------- Feed ---------- */
+const io=new IntersectionObserver(es=>{
+  es.forEach(e=>{
+    const v=e.target.querySelector('video');
+    if(e.isIntersecting){v.currentTime=0;v.muted=muted;v.play().catch(()=>{})}
+    else v.pause();
+  });
+},{root:feed,threshold:.7});
+
+function next(item){
+  const n=item.nextElementSibling||feed.firstElementChild;
+  if(n===item){const v=item.querySelector('video');v.currentTime=0;v.play().catch(()=>{});return}
+  n.scrollIntoView({behavior:'smooth'});
+}
+
+function render(){
+  io.disconnect();feed.innerHTML='';
+  const l=[...list].sort((a,b)=>String(a.date).localeCompare(String(b.date)));
+  empty.style.display=l.length?'none':'flex';
+  emptyp.textContent='Belum ada video. Tekan “+ Unggah” untuk menambahkan.';
+  l.forEach(o=>{
+    const d=document.createElement('div');d.className='item';
+    d.innerHTML='<video playsinline muted preload="auto"></video><div class="info"><b>@eja</b><em style="font-style:normal;display:block;margin:2px 0"></em><span></span></div>';
+    const v=d.querySelector('video');v.src='videos/'+encodeURIComponent(o.file);
+    d.querySelector('em').textContent=o.caption||'';
+    d.querySelector('span').textContent='📅 '+fmt(o.date);
+    v.addEventListener('ended',()=>next(d));
+    v.addEventListener('click',()=>v.paused?v.play():v.pause());
+    if(hasToken()){
+      const b=document.createElement('button');b.className='del';b.textContent='Hapus';
+      b.onclick=async()=>{
+        if(!b.dataset.sure){b.dataset.sure=1;b.textContent='Yakin hapus?';setTimeout(()=>{delete b.dataset.sure;b.textContent='Hapus'},3000);return}
+        b.textContent='Menghapus…';
+        try{
+          const f=await gh('videos/'+encodeURIComponent(o.file),'GET');
+          if(f)await gh('videos/'+encodeURIComponent(o.file),'DELETE',{message:'Hapus '+o.file,branch:cfg.branch,sha:f.sha});
+          const j=await readJson();
+          await writeJson(j.list.filter(x=>x.file!==o.file),j.sha,'Hapus dari daftar');
+          list=list.filter(x=>x.file!==o.file);render();
+        }catch(e){alert('Gagal menghapus: '+e.message);b.textContent='Hapus'}
+      };
+      d.appendChild(b);
+    }
+    feed.appendChild(d);io.observe(d);
+  });
+}
+
+fetch('videos.json?t='+Date.now()).then(r=>r.ok?r.json():[]).then(l=>{list=l;render()}).catch(()=>{list=[];render()});
+
+/* ---------- Unggah ---------- */
+$('up').style.pointerEvents='auto';$('gear').style.pointerEvents='auto';
+$('up').onclick=()=>hasToken()?$('file').click():openSet();
+$('file').addEventListener('change',e=>{
+  pending=[...e.target.files];e.target.value='';
+  if(!pending.length)return;
+  rows.innerHTML='';msg.textContent='';
+  pending.forEach(f=>{
+    const r=document.createElement('div');r.className='row';
+    r.innerHTML='<small></small><input type="text" placeholder="Caption (opsional)" maxlength="120"><input type="date">';
+    r.querySelector('small').textContent=f.name+(f.size>MAX?' — terlalu besar (maks 70 MB)':'');
+    r.querySelector('input[type=date]').value=ymd(f.lastModified||Date.now());
+    rows.appendChild(r);
+  });
+  $('sheet').classList.add('on');
+});
+$('cancel').onclick=()=>{$('sheet').classList.remove('on');pending=[]};
+$('save').onclick=async()=>{
+  const rs=[...rows.children];let ok=0,skip=0;
+  $('save').disabled=true;
+  for(let i=0;i<pending.length;i++){
+    const f=pending[i];
+    if(f.size>MAX){skip++;continue}
+    msg.textContent='Mengunggah '+(i+1)+' dari '+pending.length+'…';
+    try{
+      const name=Date.now()+'-'+f.name.replace(/[^\w.\-]/g,'_');
+      await gh('videos/'+name,'PUT',{message:'Tambah '+name,branch:cfg.branch,content:await b64(f)});
+      const j=await readJson();
+      const dv=rs[i].querySelector('input[type=date]').value||ymd(Date.now());
+      j.list.push({file:name,date:dv,caption:rs[i].querySelector('input[type=text]').value.trim()});
+      await writeJson(j.list,j.sha,'Tambah '+name+' ke daftar');
+      ok++;
+    }catch(err){msg.textContent='Gagal: '+err.message;skip++}
+  }
+  $('save').disabled=false;
+  if(!skip){$('sheet').classList.remove('on');pending=[];alert('Berhasil! Videonya muncul di situs dalam 1–2 menit (GitHub Pages sedang memperbarui).')}
+  else if(ok)msg.textContent=ok+' berhasil, '+skip+' gagal/dilewati. Yang berhasil muncul dalam 1–2 menit.';
+};
+
+/* ---------- Pengaturan ---------- */
+function openSet(){$('repo').value=cfg.repo;$('branch').value=cfg.branch;$('token').value=cfg.token;$('set').classList.add('on')}
+$('gear').onclick=openSet;
+$('setcancel').onclick=()=>$('set').classList.remove('on');
+$('setsave').onclick=()=>{
+  cfg={repo:$('repo').value.trim(),branch:$('branch').value.trim()||'main',token:$('token').value.trim()};
+  try{localStorage.setItem(LS,JSON.stringify(cfg))}catch(e){}
+  $('set').classList.remove('on');render();
+};
+
+$('mute').onclick=e=>{
+  muted=!muted;e.target.textContent=muted?'🔇 Suara':'🔊 Suara';
+  feed.querySelectorAll('video').forEach(v=>v.muted=muted);
+};
+</script>
+</body>
+</html>
